@@ -43,10 +43,18 @@ if(${ARCHITECTURE} STREQUAL "x86_64")
   set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libnvbufsurftransform.so)
   set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libnvv4l2.so)
 elseif(${ARCHITECTURE} STREQUAL "aarch64")
-  set_property(TARGET nvbuf_fdmap PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbuf_fdmap.so.1.0.0)
-  set_property(TARGET nvbufsurface PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurface.so)
-  set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurftransform.so)
-  set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvv4l2.so)
+  # On Jetson these are mounted by the NVIDIA container runtime. Without it
+  # (CI, `docker build`), link against stand-ins; see l4t_link_stubs.cmake.
+  include(${CMAKE_CURRENT_SOURCE_DIR}/../codec/l4t_link_stubs.cmake)
+  set(L4T_LIB_DIR /usr/lib/aarch64-linux-gnu/nvidia)
+  l4t_import_library(nvbuf_fdmap
+    ${L4T_LIB_DIR}/libnvbuf_fdmap.so.1.0.0 libnvbuf_fdmap.so.1.0.0)
+  l4t_import_library(nvbufsurface
+    ${L4T_LIB_DIR}/libnvbufsurface.so libnvbufsurface.so.1.0.0)
+  l4t_import_library(nvbufsurftransform
+    ${L4T_LIB_DIR}/libnvbufsurftransform.so libnvbufsurftransform.so.1.0.0)
+  l4t_import_library(nvv4l2
+    ${L4T_LIB_DIR}/libnvv4l2.so libnvv4l2.so)
 endif()
 
 # EncoderNode - accepts RGB8 or NV12 input (converts RGB8 to NV12 via VPI)
