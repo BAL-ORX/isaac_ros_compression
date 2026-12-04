@@ -451,12 +451,16 @@ void EncoderNode::on_encoded_frame(EncodedFrame && frame)
       write_handle.get_ptr(), frame.device_ptr, size,
       cudaMemcpyDeviceToDevice, output_stream_);
   } else if (frame.host_ptr) {
-    // Tegra (nvgpu) path: the NVENC bitstream buffer is CPU-mapped. Issue
-    // a synchronous cudaMemcpy to the output buffer. This blocks until the copy is done,
-    // so the V4L2 capture buffer is safe to re-enqueue when this callback returns.
-    err = cudaMemcpy(
+    // Tegra (nvgpu) path: the NVENC bitstream buffer is CPU-mapped. Copy it
+    // on output_stream_, so that the cudaStreamSynchronize below covers it.
+    // A plain cudaMemcpy runs on the legacy default stream, which does not
+    // order with output_stream_ (created non-blocking), and for pageable
+    // memory such as this mapping it may return before the data reaches the
+    // device. The message was then published while the copy was still in
+    // flight, and receivers got damaged frames (seen on a Jetson Orin NX).
+    err = cudaMemcpyAsync(
       write_handle.get_ptr(), frame.host_ptr, size,
-      cudaMemcpyHostToDevice);
+      cudaMemcpyHostToDevice, output_stream_);
   } else {
     // Fallback: H2D copy from host vector to output (device)
     // This path should not be hit in normal operation.
