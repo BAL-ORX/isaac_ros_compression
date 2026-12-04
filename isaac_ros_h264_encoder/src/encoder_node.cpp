@@ -177,7 +177,9 @@ bool EncoderNode::initialize_encoder(uint32_t width, uint32_t height)
   }
 
   RCLCPP_INFO(
-    get_logger(), "[EncoderNode] H264 Encoder initialized: %ux%u (accepts RGB8, NV12, or Mono8)",
+    get_logger(),
+    "[EncoderNode] H264 Encoder initialized: %ux%u "
+    "(accepts RGB8, BGR8, RGBA8, BGRA8, NV12, or Mono8)",
     width, height);
   return true;
 }
@@ -375,9 +377,24 @@ void EncoderNode::convert_and_encode(const nitros::NitrosImage & msg)
   if (msg.encoding == "bgr8" || msg.encoding == "8UC3") {
     codec::FillBGR8ImageData(
       rgb_data, const_cast<uint8_t *>(input_ptr), msg.step, width, height);
-  } else {
+  } else if (msg.encoding == "bgra8" || msg.encoding == "8UC4") {
+    // 4-channel colour, e.g. the ZED wrapper's colour topics. The alpha
+    // channel is dropped by the conversion to NV12.
+    codec::FillBGRA8ImageData(
+      rgb_data, const_cast<uint8_t *>(input_ptr), msg.step, width, height);
+  } else if (msg.encoding == "rgba8") {
+    codec::FillRGBA8ImageData(
+      rgb_data, const_cast<uint8_t *>(input_ptr), msg.step, width, height);
+  } else if (msg.encoding == "rgb8") {
     codec::FillRGB8ImageData(
       rgb_data, const_cast<uint8_t *>(input_ptr), msg.step, width, height);
+  } else {
+    // Anything else (16UC1, 32FC1, ...) needs its own codec node upstream;
+    // reading it as RGB8 would encode garbage.
+    RCLCPP_ERROR_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "[EncoderNode] Unsupported input encoding '%s'", msg.encoding.c_str());
+    return;
   }
 
   uint8_t * uv_ptr = nv12_staging_ptr_ + static_cast<size_t>(width) * height;
