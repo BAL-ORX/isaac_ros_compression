@@ -154,6 +154,12 @@ int V4L2EncoderImpl::set_output_plane_format()
   std::memset(&fmt, 0, sizeof(fmt));
   fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
   fmt.fmt.pix_mp.pixelformat = raw_pixfmt;
+  // Full-range BT.601 input (see the VUI controls in initialize()). The
+  // desktop V4L2 shim takes the stream's range from these fields; Jetson
+  // takes it from the controls.
+  fmt.fmt.pix_mp.colorspace = V4L2_COLORSPACE_SMPTE170M;
+  fmt.fmt.pix_mp.ycbcr_enc = V4L2_YCBCR_ENC_601;
+  fmt.fmt.pix_mp.quantization = V4L2_QUANTIZATION_FULL_RANGE;
   fmt.fmt.pix_mp.width = width;
   fmt.fmt.pix_mp.height = height;
 
@@ -696,7 +702,8 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
   // The input is full-range YUV: colour is converted to VPI NV12_ER (BT.601,
   // 0-255) and mono8 is passed through as luma. Mark the stream as full range
   // in the SPS VUI; without it, decoders assume limited range (16-235) and
-  // clip the darkest and brightest values.
+  // clip the darkest and brightest values. Jetson takes the range from these
+  // controls, the desktop V4L2 shim from set_output_plane_format().
   if (v4l2_ioctl::set_insert_vui(impl_->dev_fd, true) < 0 ||
     v4l2_ioctl::set_extended_colorformat(impl_->dev_fd, true) < 0)
   {
