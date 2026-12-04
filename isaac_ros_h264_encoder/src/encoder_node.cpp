@@ -452,12 +452,10 @@ void EncoderNode::on_encoded_frame(EncodedFrame && frame)
       cudaMemcpyDeviceToDevice, output_stream_);
   } else if (frame.host_ptr) {
     // Tegra (nvgpu) path: the NVENC bitstream buffer is CPU-mapped. Copy it
-    // on output_stream_, so that the cudaStreamSynchronize below covers it.
-    // A plain cudaMemcpy runs on the legacy default stream, which does not
-    // order with output_stream_ (created non-blocking), and for pageable
-    // memory such as this mapping it may return before the data reaches the
-    // device. The message was then published while the copy was still in
-    // flight, and receivers got damaged frames (seen on a Jetson Orin NX).
+    // on output_stream_, so that the cudaStreamSynchronize below covers the
+    // copy before the message is published. A plain cudaMemcpy would run on
+    // the legacy default stream, which output_stream_ (non-blocking) does not
+    // wait for, and may return before pageable data reaches the device.
     err = cudaMemcpyAsync(
       write_handle.get_ptr(), frame.host_ptr, size,
       cudaMemcpyHostToDevice, output_stream_);

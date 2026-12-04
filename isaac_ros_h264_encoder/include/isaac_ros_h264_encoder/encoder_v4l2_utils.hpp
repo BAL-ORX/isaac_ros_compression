@@ -60,6 +60,7 @@ int set_init_qp(int fd, uint32_t qp_i, uint32_t qp_p, uint32_t qp_b);
 int set_num_bframes(int fd, uint32_t num);
 int set_insert_sps_pps_at_idr(int fd, bool enabled);
 int set_insert_vui(int fd, bool enabled);
+int set_extended_colorformat(int fd, bool enabled);
 
 }  // namespace v4l2_ioctl
 }  // namespace h264_encoder

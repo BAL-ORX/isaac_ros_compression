@@ -693,6 +693,18 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
   }
 
   v4l2_ioctl::set_h264_profile(impl_->dev_fd, impl_->profile);
+  // The input is full-range YUV: colour is converted to VPI NV12_ER (BT.601,
+  // 0-255) and mono8 is passed through as luma. Mark the stream as full range
+  // in the SPS VUI; without it, decoders assume limited range (16-235) and
+  // clip the darkest and brightest values.
+  if (v4l2_ioctl::set_insert_vui(impl_->dev_fd, true) < 0 ||
+    v4l2_ioctl::set_extended_colorformat(impl_->dev_fd, true) < 0)
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("V4L2Encoder"),
+      "[V4L2Encoder] Could not mark the stream as full range; decoders may clip "
+      "the darkest and brightest values");
+  }
 
   if (impl_->is_cuvid) {
     if (v4l2_ioctl::set_cuda_preset(impl_->dev_fd, impl_->hw_preset_type) < 0) {
