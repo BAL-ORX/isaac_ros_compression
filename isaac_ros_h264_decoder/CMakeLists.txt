@@ -54,7 +54,7 @@ elseif(${ARCHITECTURE} STREQUAL "aarch64")
   l4t_import_library(nvbufsurftransform
     ${L4T_LIB_DIR}/libnvbufsurftransform.so libnvbufsurftransform.so.1.0.0)
   l4t_import_library(nvv4l2
-    ${L4T_LIB_DIR}/libnvv4l2.so libnvv4l2.so)
+    ${L4T_LIB_DIR}/libnvv4l2.so libv4l2.so.0)  # libnvv4l2.so declares this SONAME
 endif()
 
 # DecoderNode (GXF-free implementation)
