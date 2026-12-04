@@ -21,7 +21,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>isaac_ros_h264_encoder</name>
-  <version>4.5.0</version>
+  <version>4.5.100</version>
   <description>H.264 Encoder</description>
 
   <maintainer email="isaac-ros-maintainers@nvidia.com">Isaac ROS Maintainers</maintainer>
@@ -40,7 +40,6 @@
   <depend>sensor_msgs</depend>
   <depend>sensor_msgs_py</depend>
   <depend>isaac_ros_common</depend>
-  <depend>isaac_ros_image_proc</depend>
   <depend>isaac_ros_nitros</depend>
   <depend>isaac_ros_nitros_image_type</depend>
   <depend>isaac_ros_nitros_compressed_image_type</depend>
@@ -49,7 +48,10 @@
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
-  <test_depend>isaac_ros_test</test_depend>
+  <!-- isaac_ros_test is left out on purpose: it pulls PyTorch (about 6.9 GB)
+       into every image that rosdep-installs this package. Install it by hand
+       to run the launch tests under test/. -->
+  <test_depend>launch_testing_ament_cmake</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

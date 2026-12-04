@@ -93,6 +93,32 @@ inline void FillBGR8ImageData(
   FillInterleaved3ImageData(data, ptr, pitch, width, height, VPI_IMAGE_FORMAT_BGR8);
 }
 
+inline void FillInterleaved4ImageData(
+  VPIImageData & data,
+  uint8_t * ptr, uint32_t pitch,
+  uint32_t width, uint32_t height,
+  VPIImageFormat format)
+{
+  FillInterleaved3ImageData(data, ptr, pitch, width, height, format);
+  data.buffer.pitch.planes[0].pixelType = VPI_PIXEL_TYPE_4U8;
+}
+
+inline void FillRGBA8ImageData(
+  VPIImageData & data,
+  uint8_t * ptr, uint32_t pitch,
+  uint32_t width, uint32_t height)
+{
+  FillInterleaved4ImageData(data, ptr, pitch, width, height, VPI_IMAGE_FORMAT_RGBA8);
+}
+
+inline void FillBGRA8ImageData(
+  VPIImageData & data,
+  uint8_t * ptr, uint32_t pitch,
+  uint32_t width, uint32_t height)
+{
+  FillInterleaved4ImageData(data, ptr, pitch, width, height, VPI_IMAGE_FORMAT_BGRA8);
+}
+
 inline VPIStatus CreateOrSetWrapper(VPIImage & image, VPIImageData & data)
 {
   if (!image) {

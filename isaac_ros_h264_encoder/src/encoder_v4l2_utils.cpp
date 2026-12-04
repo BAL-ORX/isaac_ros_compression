@@ -238,6 +238,12 @@ int set_insert_vui(int fd, bool enabled)
   return set_single_ext_control(fd, V4L2_CID_MPEG_VIDEOENC_INSERT_VUI, enabled ? 1 : 0);
 }
 
+int set_extended_colorformat(int fd, bool enabled)
+{
+  return set_single_ext_control(
+    fd, V4L2_CID_MPEG_VIDEOENC_EXTEDED_COLORFORMAT, enabled ? 1 : 0);
+}
+
 }  // namespace v4l2_ioctl
 }  // namespace h264_encoder
 }  // namespace isaac_ros
