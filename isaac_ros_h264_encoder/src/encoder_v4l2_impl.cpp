@@ -723,6 +723,18 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
       "the darkest and brightest values");
   }
 
+  // Presets start at 1 on both encoders. Jetson: 1 = ultrafast, 2 = fast,
+  // 3 = medium, 4 = slow. Desktop GPUs: NVENC's P1 (fastest) to P7 (slowest,
+  // best quality).
+  const int32_t max_preset = impl_->is_cuvid ? 7 : 4;
+  if (config.hw_preset_type < 1 || config.hw_preset_type > max_preset) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("V4L2Encoder"),
+      "[V4L2Encoder] hw_preset_type %d is out of range on this %s: use 1 (fastest) to %d "
+      "(slowest)", config.hw_preset_type, impl_->is_cuvid ? "GPU" : "Jetson", max_preset);
+    return false;
+  }
+
   if (impl_->is_cuvid) {
     if (v4l2_ioctl::set_cuda_preset(impl_->dev_fd, impl_->hw_preset_type) < 0) {
       RCLCPP_ERROR(
