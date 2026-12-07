@@ -536,12 +536,19 @@ void encoder_thread_func(V4L2EncoderImpl * ctx)
       }
     }
 
+    // Hands the capture buffer back to the encoder. Every path through the rest
+    // of this loop body calls it: until it runs, bitstream_buf_queued stays
+    // false and the loop stops dequeuing, which stalls the encoder.
+    auto requeue = [ctx, dq_index]() {
+        ctx->capture_buffers[dq_index].enqueued = 0;
+        ctx->enqueue_capture_plane_buffer(dq_index);
+        ctx->capture_buffers[dq_index].enqueued = 1;
+        ctx->bitstream_buf_queued = true;
+      };
+
     // Skip this frame if no metadata available
     if (!metadata_valid) {
-      ctx->capture_buffers[dq_index].enqueued = 0;
-      ctx->enqueue_capture_plane_buffer(dq_index);
-      ctx->capture_buffers[dq_index].enqueued = 1;
-      ctx->bitstream_buf_queued = true;
+      requeue();
       continue;
     }
 
@@ -561,11 +568,18 @@ void encoder_thread_func(V4L2EncoderImpl * ctx)
       // the V4L2 buffer is re-enqueued. NvBufSurfaceSyncForCpu flushes the
       // DMA-writer cache so the read sees the bytes NVENC just wrote; see the
       // sibling GXF video_encoder response at videoencoder_response.cpp:94-96.
-      NvBufSurfaceSyncForCpu(nvbuf, 0, 0);
+      // A frame that fails either check is dropped, and counted as dropped.
+      if (NvBufSurfaceSyncForCpu(nvbuf, 0, 0) != 0) {
+        RCLCPP_ERROR(rclcpp::get_logger("V4L2Encoder"),
+          "[V4L2Encoder] NvBufSurfaceSyncForCpu failed; dropping the frame");
+        requeue();
+        continue;
+      }
       void * host_ptr = nvbuf->surfaceList[0].mappedAddr.addr[0];
       if (host_ptr == nullptr) {
         RCLCPP_ERROR(rclcpp::get_logger("V4L2Encoder"),
-          "[V4L2Encoder] capture buffer not mapped");
+          "[V4L2Encoder] capture buffer not mapped; dropping the frame");
+        requeue();
         continue;
       }
       frame.host_ptr = host_ptr;
@@ -574,11 +588,7 @@ void encoder_thread_func(V4L2EncoderImpl * ctx)
 
     ctx->frames_out++;
     ctx->invoke_callback(std::move(frame));
-
-    ctx->capture_buffers[dq_index].enqueued = 0;
-    ctx->enqueue_capture_plane_buffer(dq_index);
-    ctx->capture_buffers[dq_index].enqueued = 1;
-    ctx->bitstream_buf_queued = true;
+    requeue();
   }
 }
 }  // namespace

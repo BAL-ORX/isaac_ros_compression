@@ -480,7 +480,9 @@ void EncoderNode::on_encoded_frame(EncodedFrame && frame)
   err = cudaStreamSynchronize(output_stream_);
   if (err != cudaSuccess) {
     RCLCPP_ERROR(
-      get_logger(), "[EncoderNode] cudaStreamSynchronize failed: %s", cudaGetErrorString(err));
+      get_logger(), "[EncoderNode] cudaStreamSynchronize failed: %s; dropping the frame",
+      cudaGetErrorString(err));
+    return;
   }
 
   output.timestamp_sec = static_cast<uint32_t>(frame.timestamp_ns / 1000000000ULL);
