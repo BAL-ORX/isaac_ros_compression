@@ -36,20 +36,25 @@ add_library(nvbuf_fdmap SHARED IMPORTED)
 add_library(nvbufsurface SHARED IMPORTED)
 add_library(nvbufsurftransform SHARED IMPORTED)
 add_library(nvv4l2 SHARED IMPORTED)
-add_library(cuvidv4l2 SHARED IMPORTED)
 
 if(${ARCHITECTURE} STREQUAL "x86_64")
   set_property(TARGET nvbuf_fdmap PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libnvbuf_fdmap.so)
   set_property(TARGET nvbufsurface PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libnvbufsurface.so)
   set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libnvbufsurftransform.so)
   set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libnvv4l2.so)
-  set_property(TARGET cuvidv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/x86_64-linux-gnu/libcuvidv4l2.so)
 elseif(${ARCHITECTURE} STREQUAL "aarch64")
-  set_property(TARGET nvbuf_fdmap PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbuf_fdmap.so.1.0.0)
-  set_property(TARGET nvbufsurface PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurface.so)
-  set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurftransform.so)
-  set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvv4l2.so)
-  set_property(TARGET cuvidv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvcuvidv4l2.so)
+  # On Jetson these are mounted by the NVIDIA container runtime. Without it
+  # (CI, `docker build`), link against stand-ins; see l4t_link_stubs.cmake.
+  include(${CMAKE_CURRENT_SOURCE_DIR}/../codec/l4t_link_stubs.cmake)
+  set(L4T_LIB_DIR /usr/lib/aarch64-linux-gnu/nvidia)
+  l4t_import_library(nvbuf_fdmap
+    ${L4T_LIB_DIR}/libnvbuf_fdmap.so.1.0.0 libnvbuf_fdmap.so.1.0.0)
+  l4t_import_library(nvbufsurface
+    ${L4T_LIB_DIR}/libnvbufsurface.so libnvbufsurface.so.1.0.0)
+  l4t_import_library(nvbufsurftransform
+    ${L4T_LIB_DIR}/libnvbufsurftransform.so libnvbufsurftransform.so.1.0.0)
+  l4t_import_library(nvv4l2
+    ${L4T_LIB_DIR}/libnvv4l2.so libv4l2.so.0)  # libnvv4l2.so declares this SONAME
 endif()
 
 # DecoderNode (GXF-free implementation)
@@ -69,7 +74,6 @@ target_link_libraries(decoder_node
   CUDA::cuda_driver
   CUDA::cudart
   vpi
-  cuvidv4l2
   nvv4l2
   nvbufsurface
   nvbuf_fdmap
@@ -100,8 +104,15 @@ if(BUILD_TESTING)
     cmake_policy(SET CMP0148 OLD)
   endif()
 
-  find_package(launch_testing_ament_cmake REQUIRED)
-  add_launch_test(test/isaac_ros_decoder_pol.py)
+  # The launch test imports isaac_ros_test, which is not a dependency: its
+  # rosdep closure includes PyTorch. Register the test only where it is installed.
+  ament_index_has_resource(ISAAC_ROS_TEST_PREFIX packages isaac_ros_test)
+  if(ISAAC_ROS_TEST_PREFIX)
+    find_package(launch_testing_ament_cmake REQUIRED)
+    add_launch_test(test/isaac_ros_decoder_pol.py)
+  else()
+    message(STATUS "isaac_ros_test is not installed: skipping test/isaac_ros_decoder_pol.py")
+  endif()
 endif()
 
 # Embed versioning information into installed files

@@ -86,7 +86,7 @@ struct V4L2EncoderImpl
   uint32_t raw_pixfmt{0};
   uint32_t encoder_pixfmt{V4L2_PIX_FMT_H264};
   uint32_t level{14};
-  uint32_t hw_preset_type{0};
+  uint32_t hw_preset_type{1};
   uint32_t iframe_interval{5};
   uint32_t idr_interval{5};
   uint32_t entropy{1};  // 0: CAVLC, 1: CABAC
@@ -130,6 +130,7 @@ struct V4L2EncoderImpl
   int enqueue_output_plane_buffer(int q_index, int bytes_used);
   int dqbuf_on_output_plane(int * dqed_index);
   int dqbuf_on_capture_plane(int * dqed_index, int * bytes_copied);
+  void release_device();
 
   void invoke_callback(EncodedFrame && frame);
 };
@@ -154,6 +155,12 @@ int V4L2EncoderImpl::set_output_plane_format()
   std::memset(&fmt, 0, sizeof(fmt));
   fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
   fmt.fmt.pix_mp.pixelformat = raw_pixfmt;
+  // Full-range BT.601 input (see the VUI controls in initialize()). The
+  // desktop V4L2 shim takes the stream's range from these fields; Jetson
+  // takes it from the controls.
+  fmt.fmt.pix_mp.colorspace = V4L2_COLORSPACE_SMPTE170M;
+  fmt.fmt.pix_mp.ycbcr_enc = V4L2_YCBCR_ENC_601;
+  fmt.fmt.pix_mp.quantization = V4L2_QUANTIZATION_FULL_RANGE;
   fmt.fmt.pix_mp.width = width;
   fmt.fmt.pix_mp.height = height;
 
@@ -360,12 +367,15 @@ int V4L2EncoderImpl::reqbufs_capture_plane()
     }
 
     if (!is_cuvid) {
-      // For Tegra: Map NVBUF_MEM_SURFACE_ARRAY to CUDA buffer for GPU access
-      // This populates nvbuf->surfaceList[0].mappedAddr.cudaPtr
-      if (NvBufSurfaceMapCudaBuffer(nvbuf, 0) != 0) {
+      // For Tegra: map the compressed-bitstream capture buffer to CPU memory
+      // so the encoder thread can copy the bitstream into EncodedFrame::data.
+      // cudaHostRegister is not used here because the NVENC bitstream buffer
+      // is not a CUDA-registerable dmabuf on this platform; the frame.data
+      // host-vector fallback in EncoderNode already handles the H2D copy.
+      if (NvBufSurfaceMap(nvbuf, 0, 0, NVBUF_MAP_READ_WRITE) != 0) {
         RCLCPP_ERROR(
           rclcpp::get_logger("V4L2Encoder"),
-          "[V4L2Encoder] NvBufSurfaceMapCudaBuffer capture failed");
+          "[V4L2Encoder] NvBufSurfaceMap capture failed");
         return -1;
       }
     }
@@ -468,6 +478,64 @@ int V4L2EncoderImpl::dqbuf_on_capture_plane(int * dqed_index, int * bytes_copied
   return ret;
 }
 
+void V4L2EncoderImpl::release_device()
+{
+  if (dev_fd < 0) {
+    return;
+  }
+
+  for (uint32_t i = 0; i < output_buffer_count; i++) {
+    if (output_buffers[i].buf_surface) {
+      NvBufSurface * nvbuf = reinterpret_cast<NvBufSurface *>(
+        output_buffers[i].buf_surface);
+      if (!is_cuvid) {
+        NvBufSurfaceUnMap(nvbuf, 0, 0);
+        cudaHostUnregister(nvbuf->surfaceList[0].mappedAddr.addr[0]);
+        cudaHostUnregister(nvbuf->surfaceList[0].mappedAddr.addr[1]);
+      }
+      output_buffers[i].buf_surface = nullptr;
+    }
+    // Close the dma-buf FD exported via VIDIOC_EXPBUF. Without this each
+    // initialize()/shutdown() cycle leaks one descriptor per buffer.
+    if (output_buffers[i].buf_fd >= 0) {
+      ::close(output_buffers[i].buf_fd);
+      output_buffers[i].buf_fd = -1;
+    }
+  }
+
+  for (uint32_t i = 0; i < capture_buffer_count; i++) {
+    if (capture_buffers[i].buf_surface) {
+      NvBufSurface * nvbuf = reinterpret_cast<NvBufSurface *>(
+        capture_buffers[i].buf_surface);
+      if (!is_cuvid) {
+        NvBufSurfaceUnMap(nvbuf, 0, 0);
+      }
+      capture_buffers[i].buf_surface = nullptr;
+    }
+    if (capture_buffers[i].buf_fd >= 0) {
+      ::close(capture_buffers[i].buf_fd);
+      capture_buffers[i].buf_fd = -1;
+    }
+  }
+
+  // Free the driver-side buffer allocations before closing the device.
+  // VIDIOC_REQBUFS(count=0) releases the V4L2/NVENC encode-session buffers;
+  // without it the cuvid driver leaks the session (worker threads + device
+  // memory) on every teardown, eventually wedging or aborting the host
+  // process when the encoder is loaded/unloaded repeatedly in one container.
+  struct v4l2_requestbuffers reqbuf;
+  std::memset(&reqbuf, 0, sizeof(reqbuf));
+  reqbuf.count = 0;
+  reqbuf.memory = V4L2_MEMORY_MMAP;
+  reqbuf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+  v4l2_ioctl::request_buffers(dev_fd, &reqbuf);
+  reqbuf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+  v4l2_ioctl::request_buffers(dev_fd, &reqbuf);
+
+  v4l2_close(dev_fd);
+  dev_fd = -1;
+}
+
 void V4L2EncoderImpl::invoke_callback(EncodedFrame && frame)
 {
   if (parent) {
@@ -527,12 +595,19 @@ void encoder_thread_func(V4L2EncoderImpl * ctx)
       }
     }
 
+    // Hands the capture buffer back to the encoder. Every path through the rest
+    // of this loop body calls it: until it runs, bitstream_buf_queued stays
+    // false and the loop stops dequeuing, which stalls the encoder.
+    auto requeue = [ctx, dq_index]() {
+        ctx->capture_buffers[dq_index].enqueued = 0;
+        ctx->enqueue_capture_plane_buffer(dq_index);
+        ctx->capture_buffers[dq_index].enqueued = 1;
+        ctx->bitstream_buf_queued = true;
+      };
+
     // Skip this frame if no metadata available
     if (!metadata_valid) {
-      ctx->capture_buffers[dq_index].enqueued = 0;
-      ctx->enqueue_capture_plane_buffer(dq_index);
-      ctx->capture_buffers[dq_index].enqueued = 1;
-      ctx->bitstream_buf_queued = true;
+      requeue();
       continue;
     }
 
@@ -546,27 +621,33 @@ void encoder_thread_func(V4L2EncoderImpl * ctx)
       frame.device_ptr = nvbuf->surfaceList[0].dataPtr;
       frame.size = bs_size;
     } else {
-      // For Tegra, we mapped NVBUF_MEM_SURFACE_ARRAY to CUDA buffer via NvBufSurfaceMapCudaBuffer.
-      // The cudaPtr field contains an NvBufSurfaceCudaBuffer struct with dataPtr.
-      NvBufSurfaceCudaBuffer * cuda_buf = reinterpret_cast<NvBufSurfaceCudaBuffer *>(
-        nvbuf->surfaceList[0].mappedAddr.cudaPtr);
-      if (cuda_buf && cuda_buf->dataPtr) {
-        frame.device_ptr = cuda_buf->dataPtr;
-        frame.size = bs_size;
-      } else {
+      // For Tegra (nvgpu): expose the CPU-mapped NVENC capture buffer pointer directly.
+      // EncoderNode::on_encoded_frame copies from this pointer to the output
+      // tensor and waits for the copy before the callback returns, after which
+      // the V4L2 buffer is re-enqueued. NvBufSurfaceSyncForCpu flushes the
+      // DMA-writer cache so the read sees the bytes NVENC just wrote; see the
+      // sibling GXF video_encoder response at videoencoder_response.cpp:94-96.
+      // A frame that fails either check is dropped, and counted as dropped.
+      if (NvBufSurfaceSyncForCpu(nvbuf, 0, 0) != 0) {
         RCLCPP_ERROR(rclcpp::get_logger("V4L2Encoder"),
-          "[V4L2Encoder] Tegra CUDA buffer mapping not available");
+          "[V4L2Encoder] NvBufSurfaceSyncForCpu failed; dropping the frame");
+        requeue();
         continue;
       }
+      void * host_ptr = nvbuf->surfaceList[0].mappedAddr.addr[0];
+      if (host_ptr == nullptr) {
+        RCLCPP_ERROR(rclcpp::get_logger("V4L2Encoder"),
+          "[V4L2Encoder] capture buffer not mapped; dropping the frame");
+        requeue();
+        continue;
+      }
+      frame.host_ptr = host_ptr;
+      frame.size = bs_size;
     }
 
     ctx->frames_out++;
     ctx->invoke_callback(std::move(frame));
-
-    ctx->capture_buffers[dq_index].enqueued = 0;
-    ctx->enqueue_capture_plane_buffer(dq_index);
-    ctx->capture_buffers[dq_index].enqueued = 1;
-    ctx->bitstream_buf_queued = true;
+    requeue();
   }
 }
 }  // namespace
@@ -598,6 +679,23 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
     shutdown();
   }
 
+  if (configure_and_start(config)) {
+    initialized_ = true;
+    return true;
+  }
+
+  // The node retries on the next frame. Release what this attempt opened, or
+  // every retry leaks an encoder session until the device can't be opened.
+  if (impl_->dev_fd >= 0) {
+    v4l2_ioctl::stream_off(impl_->dev_fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+    v4l2_ioctl::stream_off(impl_->dev_fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+  }
+  impl_->release_device();
+  return false;
+}
+
+bool V4L2Encoder::configure_and_start(const EncoderConfig & config)
+{
   config_ = config;
 
   impl_->width = config.width;
@@ -627,6 +725,18 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
   }
 
   impl_->is_cuvid = !prop.integrated || (prop.major >= kCudaDevPropMajorThor);
+
+  // Presets start at 1 on both encoders. Jetson: 1 = ultrafast, 2 = fast,
+  // 3 = medium, 4 = slow. Desktop GPUs: NVENC's P1 (fastest) to P7 (slowest,
+  // best quality).
+  const int32_t max_preset = impl_->is_cuvid ? 7 : 4;
+  if (config.hw_preset_type < 1 || config.hw_preset_type > max_preset) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("V4L2Encoder"),
+      "[V4L2Encoder] hw_preset_type %d is out of range on this %s: use 1 (fastest) to %d "
+      "(slowest)", config.hw_preset_type, impl_->is_cuvid ? "GPU" : "Jetson", max_preset);
+    return false;
+  }
 
   bool is_wsl = is_wsl_platform();
   if (is_wsl) {
@@ -687,16 +797,39 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
   }
 
   v4l2_ioctl::set_h264_profile(impl_->dev_fd, impl_->profile);
+  // The input is full-range YUV: colour is converted to VPI NV12_ER (BT.601,
+  // 0-255) and mono8 is passed through as luma. Mark the stream as full range
+  // in the SPS VUI; without it, decoders assume limited range (16-235) and
+  // clip the darkest and brightest values. Jetson takes the range from these
+  // controls, the desktop V4L2 shim from set_output_plane_format().
+  if (v4l2_ioctl::set_insert_vui(impl_->dev_fd, true) < 0 ||
+    v4l2_ioctl::set_extended_colorformat(impl_->dev_fd, true) < 0)
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("V4L2Encoder"),
+      "[V4L2Encoder] Could not mark the stream as full range; decoders may clip "
+      "the darkest and brightest values");
+  }
 
   if (impl_->is_cuvid) {
-    v4l2_ioctl::set_cuda_preset(impl_->dev_fd, impl_->hw_preset_type);
+    if (v4l2_ioctl::set_cuda_preset(impl_->dev_fd, impl_->hw_preset_type) < 0) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("V4L2Encoder"),
+        "[V4L2Encoder] Failed to set CUVID hardware preset");
+      return false;
+    }
     // Insert SPS/PPS before each IDR frame
     v4l2_ioctl::set_insert_sps_pps_at_idr(impl_->dev_fd, true);
     if (impl_->rate_control_mode == 0) {
       v4l2_ioctl::set_h264_qp(impl_->dev_fd, impl_->qp, impl_->qp, impl_->qp);
     }
   } else {
-    v4l2_ioctl::set_hw_preset_type(impl_->dev_fd, impl_->hw_preset_type);
+    if (v4l2_ioctl::set_hw_preset_type(impl_->dev_fd, impl_->hw_preset_type) < 0) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("V4L2Encoder"),
+        "[V4L2Encoder] Failed to set Tegra hardware preset");
+      return false;
+    }
     v4l2_ioctl::set_entropy_mode(impl_->dev_fd, impl_->entropy == 1);
     v4l2_ioctl::set_bitrate(impl_->dev_fd, impl_->bitrate);
     v4l2_ioctl::set_h264_level(impl_->dev_fd, impl_->level);
@@ -753,7 +886,6 @@ bool V4L2Encoder::initialize(const EncoderConfig & config)
   impl_->eos = false;
   impl_->encoder_thread = std::thread(encoder_thread_func, impl_.get());
 
-  initialized_ = true;
   RCLCPP_INFO(
     rclcpp::get_logger("V4L2Encoder"),
     "[V4L2Encoder] V4L2 Encoder initialized: %ux%u, cuvid=%d",
@@ -806,59 +938,7 @@ void V4L2Encoder::shutdown()
     impl_->encoder_thread.join();
   }
 
-  if (impl_->dev_fd >= 0) {
-    for (uint32_t i = 0; i < impl_->output_buffer_count; i++) {
-      if (impl_->output_buffers[i].buf_surface) {
-        NvBufSurface * nvbuf = reinterpret_cast<NvBufSurface *>(
-          impl_->output_buffers[i].buf_surface);
-        if (!impl_->is_cuvid) {
-          NvBufSurfaceUnMap(nvbuf, 0, 0);
-          cudaHostUnregister(nvbuf->surfaceList[0].mappedAddr.addr[0]);
-          cudaHostUnregister(nvbuf->surfaceList[0].mappedAddr.addr[1]);
-        }
-        impl_->output_buffers[i].buf_surface = nullptr;
-      }
-      // Close the dma-buf FD exported via VIDIOC_EXPBUF. Without this each
-      // initialize()/shutdown() cycle leaks one descriptor per buffer.
-      if (impl_->output_buffers[i].buf_fd >= 0) {
-        ::close(impl_->output_buffers[i].buf_fd);
-        impl_->output_buffers[i].buf_fd = -1;
-      }
-    }
-
-    for (uint32_t i = 0; i < impl_->capture_buffer_count; i++) {
-      if (impl_->capture_buffers[i].buf_surface) {
-        NvBufSurface * nvbuf = reinterpret_cast<NvBufSurface *>(
-          impl_->capture_buffers[i].buf_surface);
-        if (!impl_->is_cuvid) {
-          NvBufSurfaceUnMapCudaBuffer(nvbuf, 0);
-        }
-        impl_->capture_buffers[i].buf_surface = nullptr;
-      }
-      if (impl_->capture_buffers[i].buf_fd >= 0) {
-        ::close(impl_->capture_buffers[i].buf_fd);
-        impl_->capture_buffers[i].buf_fd = -1;
-      }
-    }
-
-    // Free the driver-side buffer allocations before closing the device.
-    // VIDIOC_REQBUFS(count=0) releases the V4L2/NVENC encode-session buffers;
-    // without it the cuvid driver leaks the session (worker threads + device
-    // memory) on every teardown, eventually wedging or aborting the host
-    // process when the encoder is loaded/unloaded repeatedly in one container.
-    struct v4l2_requestbuffers reqbuf;
-    std::memset(&reqbuf, 0, sizeof(reqbuf));
-    reqbuf.count = 0;
-    reqbuf.memory = V4L2_MEMORY_MMAP;
-    reqbuf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
-    v4l2_ioctl::request_buffers(impl_->dev_fd, &reqbuf);
-    reqbuf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-    v4l2_ioctl::request_buffers(impl_->dev_fd, &reqbuf);
-
-    v4l2_close(impl_->dev_fd);
-    impl_->dev_fd = -1;
-  }
-
+  impl_->release_device();
   initialized_ = false;
 }
 
