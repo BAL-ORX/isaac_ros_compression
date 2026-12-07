@@ -141,6 +141,10 @@ public:
   void invoke_callback(EncodedFrame && frame);
 
 private:
+  /// Open and configure the device and start encoding. On failure the caller
+  /// releases whatever this opened.
+  bool configure_and_start(const EncoderConfig & config);
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 
