@@ -103,8 +103,15 @@ if(BUILD_TESTING)
     cmake_policy(SET CMP0148 OLD)
   endif()
 
-  find_package(launch_testing_ament_cmake REQUIRED)
-  add_launch_test(test/isaac_ros_h264_encoder_pol.py)
+  # The launch test imports isaac_ros_test, which is not a dependency: its
+  # rosdep closure includes PyTorch. Register the test only where it is installed.
+  ament_index_has_resource(ISAAC_ROS_TEST_PREFIX packages isaac_ros_test)
+  if(ISAAC_ROS_TEST_PREFIX)
+    find_package(launch_testing_ament_cmake REQUIRED)
+    add_launch_test(test/isaac_ros_h264_encoder_pol.py)
+  else()
+    message(STATUS "isaac_ros_test is not installed: skipping test/isaac_ros_h264_encoder_pol.py")
+  endif()
 endif()
 
 # Embed versioning information into installed files
