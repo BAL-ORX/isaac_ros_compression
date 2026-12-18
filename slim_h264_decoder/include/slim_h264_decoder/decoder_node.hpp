@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
+// Copyright (c) 2022-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+#ifndef SLIM_H264_DECODER__DECODER_NODE_HPP_
+#define SLIM_H264_DECODER__DECODER_NODE_HPP_
+
+#include <cuda_runtime.h>
+
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/image.hpp"
+#include "sensor_msgs/msg/compressed_image.hpp"
+#include "slim_h264_decoder/decoder_v4l2_impl.hpp"
+#include "npp_format_converter.hpp"
+
+namespace nvidia
+{
+namespace isaac_ros
+{
+namespace h264_decoder
+{
+
+class DecoderNode : public rclcpp::Node
+{
+public:
+  explicit DecoderNode(const rclcpp::NodeOptions & options);
+  ~DecoderNode();
+
+  DecoderNode(const DecoderNode &) = delete;
+  DecoderNode & operator=(const DecoderNode &) = delete;
+
+private:
+  // Callback for incoming H264 compressed image messages
+  void compressed_callback(const sensor_msgs::msg::CompressedImage::ConstSharedPtr & msg);
+
+  // Callback invoked when decoder produces uncompressed frame
+  void on_decoded_frame(DecodedFrame && frame);
+
+  // Subscription to input H264 compressed image messages
+  rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr compressed_sub_;
+
+  // Publisher for output uncompressed image messages (rgb8, bgr8, nv12, or mono8)
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr image_pub_;
+
+  // V4L2 decoder implementation
+  std::unique_ptr<V4L2Decoder> decoder_;
+
+  // Decoder parameters
+  int32_t max_bitstream_size_;
+  bool low_latency_;
+  int32_t output_width_;
+  int32_t output_height_;
+  // Encoding of the published uncompressed image: "rgb8" (default) or "bgr8" (NPP
+  // NV12->RGB conversion), "nv12" (decoder-native, no conversion), or "mono8"
+  // (luma/Y plane only, for grayscale/infrared streams).
+  std::string output_encoding_;
+
+  // CUDA stream for async memory operations
+  cudaStream_t cuda_stream_{nullptr};
+
+  // NV12 -> RGB8/BGR8 conversion on cuda_stream_, into a reused device buffer
+  codec::NppFormatConverter format_converter_;
+  uint8_t * rgb_staging_ptr_{nullptr};
+  size_t rgb_staging_size_{0};
+
+  // Track frame drops between publishes
+  uint64_t last_frames_dropped_{0};
+};
+
+}  // namespace h264_decoder
+}  // namespace isaac_ros
+}  // namespace nvidia
+
+#endif  // SLIM_H264_DECODER__DECODER_NODE_HPP_
