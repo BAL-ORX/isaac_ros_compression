@@ -27,7 +27,7 @@
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/compressed_image.hpp"
 #include "isaac_ros_h264_encoder/encoder_v4l2_impl.hpp"
-#include "vpi_format_converter.hpp"
+#include "npp_format_converter.hpp"
 
 namespace nvidia
 {
@@ -94,9 +94,8 @@ private:
   // CUDA stream for output path (on_encoded_frame, called from encoder_thread)
   cudaStream_t output_stream_{nullptr};
 
-  // VPI RGB8 -> NV12 conversion
-  VPIStream vpi_stream_{nullptr};
-  codec::VPIFormatConverter vpi_converter_;
+  // RGB8/BGR8 -> NV12 conversion on input_stream_
+  codec::NppFormatConverter format_converter_;
   uint8_t * nv12_staging_ptr_{nullptr};
 
   // Neutral chroma (UV = 128) plane reused for mono8 -> NV12 encoding.

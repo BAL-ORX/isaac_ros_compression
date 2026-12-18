@@ -31,24 +31,21 @@
 
   <buildtool_depend>ament_cmake_auto</buildtool_depend>
 
+  <depend>cuda_buffer</depend>
   <depend>rclcpp</depend>
-  <depend>image_transport</depend>
-  <depend>image_geometry</depend>
-  <depend>cv_bridge</depend>
-  <depend>message_filters</depend>
   <depend>rclcpp_components</depend>
   <depend>sensor_msgs</depend>
-  <depend>sensor_msgs_py</depend>
-  <depend>isaac_ros_common</depend>
-  <depend>isaac_ros_image_proc</depend>
-  <depend>cuda_buffer</depend>
-  <depend condition="$ISAAC_ROS_PLATFORM == amd64">deepstream</depend>
-  <depend condition="$ISAAC_ROS_PLATFORM != arm64-fastos">cuda-toolkit-13-2</depend>
-  <depend condition="$ISAAC_ROS_PLATFORM == arm64-fastos">cuda-toolkit-13-0</depend>
+  <!-- Headers, libcudart and static NPP at build time; only libcudart at run time. -->
+  <build_depend condition="$ISAAC_ROS_PLATFORM != arm64-fastos">cuda-toolkit-13-2</build_depend>
+  <build_depend condition="$ISAAC_ROS_PLATFORM == arm64-fastos">cuda-toolkit-13-0</build_depend>
+  <exec_depend>cuda-runtime</exec_depend>
+  <!-- V4L2/NVENC and NvBufSurface libraries; JetPack provides them on Jetson. -->
+  <depend condition="$ISAAC_ROS_PLATFORM == amd64">nvv4l2</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
-  <test_depend>isaac_ros_test</test_depend>
+  <!-- The launch test imports isaac_ros_test, which pulls in PyTorch; install it only to run that test. -->
+  <test_depend>launch_testing_ament_cmake</test_depend>
   <test_depend>python3-opencv</test_depend>
 
   <export>
