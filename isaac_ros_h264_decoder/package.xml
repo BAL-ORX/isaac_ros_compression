@@ -41,6 +41,8 @@
   <exec_depend>cuda-runtime</exec_depend>
   <!-- V4L2/NVDEC and NvBufSurface libraries; JetPack provides them on Jetson. -->
   <depend condition="$ISAAC_ROS_PLATFORM == amd64">nvv4l2</depend>
+  <!-- JetPack's libnvbufsurface, mounted from the host, needs libEGL in the container. -->
+  <exec_depend condition="$ISAAC_ROS_PLATFORM != amd64">libegl1</exec_depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
