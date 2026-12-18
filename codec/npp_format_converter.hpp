@@ -17,7 +17,7 @@ namespace isaac_ros
 namespace codec
 {
 
-// Packed 8-bit RGB/BGR -> NV12 (BT.601 full range) on a caller-owned CUDA stream.
+// Packed 8-bit RGB/BGR -> NV12 (BT.601 limited range) on a caller-owned CUDA stream.
 class NppFormatConverter
 {
 public:
@@ -62,11 +62,12 @@ public:
     const uint8_t * src, int src_pitch, bool bgr,
     uint8_t * y, uint8_t * uv, int nv12_pitch, int width, int height) const
   {
-    // Rows produce Y, Cb, Cr; columns weight R, G, B plus an offset.
+    // Rows produce Y, Cb, Cr; columns weight R, G, B plus an offset. Limited range
+    // (Y 16-235, CbCr 16-240) matches the encoder's VUI, which does not signal full range.
     Npp32f twist[3][4] = {
-      {0.299f, 0.587f, 0.114f, 0.0f},
-      {-0.168736f, -0.331264f, 0.5f, 128.0f},
-      {0.5f, -0.418688f, -0.081312f, 128.0f},
+      {0.256788f, 0.504129f, 0.097906f, 16.0f},
+      {-0.148223f, -0.290993f, 0.439216f, 128.0f},
+      {0.439216f, -0.367788f, -0.071427f, 128.0f},
     };
     if (bgr) {
       for (auto & row : twist) {

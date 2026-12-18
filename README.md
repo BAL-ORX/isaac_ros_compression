@@ -4,7 +4,7 @@ NVIDIA-accelerated data compression.
 
 > **BAL-ORX fork, slim encoder.** `isaac_ros_h264_encoder` here runs without DeepStream and VPI:
 >
-> - RGB8/BGR8 input is converted to NV12 with statically linked NPP (BT.601 full range,
+> - RGB8/BGR8 input is converted to NV12 with statically linked NPP (BT.601 limited range,
 >   2x2-averaged chroma); its only CUDA runtime dependency is `libcudart`.
 > - On x86_64 the V4L2/NVENC and NvBufSurface libraries come from NVIDIA's `nvv4l2` apt package
 >   (Isaac ROS apt repository). The package installs a private `libv4l2.so.0` link to
