@@ -2,19 +2,18 @@
 
 NVIDIA-accelerated data compression.
 
-> **BAL-ORX fork, slim encoder.** `isaac_ros_h264_encoder` here runs without DeepStream and VPI:
+> **BAL-ORX fork, slim encoder and decoder.** Both packages here run without DeepStream and VPI:
 >
-> - RGB8/BGR8 input is converted to NV12 with statically linked NPP (BT.601 limited range,
->   2x2-averaged chroma); its only CUDA runtime dependency is `libcudart`.
+> - RGB8/BGR8 is converted to and from NV12 with statically linked NPP (BT.601 limited range;
+>   the encoder averages chroma over 2x2 blocks); the only CUDA runtime dependency is `libcudart`.
 > - On x86_64 the V4L2/NVENC and NvBufSurface libraries come from NVIDIA's `nvv4l2` apt package
->   (Isaac ROS apt repository). The package installs a private `libv4l2.so.0` link to
+>   (Isaac ROS apt repository). Each package installs a private `libv4l2.so.0` link to
 >   `libnvv4l2.so` and finds it through its RPATH, so the system `libv4l2` is left alone.
 >   rosdep has no `nvv4l2` key; add `nvv4l2: {ubuntu: {noble: [nvv4l2]}}` to the project's rosdep rules.
-> - On Jetson these libraries come from JetPack (mounted by the NVIDIA container runtime).
-> - The bitstream is published in a CPU buffer, so it works with RMWs that are not buffer-aware
->   (e.g. CycloneDDS).
->
-> `isaac_ros_h264_decoder` is unchanged and still needs DeepStream and VPI.
+> - On Jetson these libraries come from JetPack (mounted by the NVIDIA container runtime); only
+>   there does the decoder use `libnvbufsurftransform`.
+> - Both publish in CPU buffers, so they work with RMWs that are not buffer-aware (e.g. CycloneDDS).
+> - The decoder can also output `bgr8`.
 
 <div align="center"><a class="reference internal image-reference" href="https://media.githubusercontent.com/media/NVIDIA-ISAAC-ROS/.github/release-5.1/resources/isaac_ros_docs/repositories_and_packages/isaac_ros_compression/isaac_ros_compression_nodegraph.png/"><img alt="image" src="https://media.githubusercontent.com/media/NVIDIA-ISAAC-ROS/.github/release-5.1/resources/isaac_ros_docs/repositories_and_packages/isaac_ros_compression/isaac_ros_compression_nodegraph.png/" width="800px"/></a></div>
 

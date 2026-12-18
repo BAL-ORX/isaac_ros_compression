@@ -354,7 +354,7 @@ void EncoderNode::convert_and_encode(const sensor_msgs::msg::Image & msg)
   // OpenCV's 8UC3 is BGR by convention.
   const bool bgr = msg.encoding != "rgb8";
   uint8_t * uv_ptr = nv12_staging_ptr_ + static_cast<size_t>(width) * height;
-  NppStatus npp_err = format_converter_.convert(
+  NppStatus npp_err = format_converter_.rgb_to_nv12(
     input_ptr, static_cast<int>(msg.step), bgr, nv12_staging_ptr_, uv_ptr,
     static_cast<int>(width), static_cast<int>(width), static_cast<int>(height));
   if (npp_err != NPP_SUCCESS) {

@@ -29,26 +29,35 @@ find_package(ament_cmake_auto REQUIRED)
 ament_auto_find_build_dependencies()
 
 find_package(CUDAToolkit REQUIRED)
-find_package(vpi REQUIRED)
-
 # V4L2 and NvBuf libraries for decoder
 add_library(nvbuf_fdmap SHARED IMPORTED)
 add_library(nvbufsurface SHARED IMPORTED)
-add_library(nvbufsurftransform SHARED IMPORTED)
 add_library(nvv4l2 SHARED IMPORTED)
 
+# x86_64: NVIDIA's nvv4l2 package installs these into the standard library directory.
 if(${ARCHITECTURE} STREQUAL "x86_64")
-  set(NV_CODEC_RPATH "/opt/nvidia/deepstream/deepstream-9.1/lib")
-  set_property(TARGET nvbuf_fdmap PROPERTY IMPORTED_LOCATION ${NV_CODEC_RPATH}/libnvbuf_fdmap.so)
-  set_property(TARGET nvbufsurface PROPERTY IMPORTED_LOCATION ${NV_CODEC_RPATH}/libnvbufsurface.so)
-  set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION ${NV_CODEC_RPATH}/libnvbufsurftransform.so)
-  set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION ${NV_CODEC_RPATH}/libnvv4l2.so)
+  set(NV_LIB_DIR "/usr/lib/x86_64-linux-gnu")
+  set_property(TARGET nvbuf_fdmap PROPERTY IMPORTED_LOCATION ${NV_LIB_DIR}/libnvbuf_fdmap.so)
+  set_property(TARGET nvbufsurface PROPERTY IMPORTED_LOCATION ${NV_LIB_DIR}/libnvbufsurface.so)
+  set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION ${NV_LIB_DIR}/libnvv4l2.so)
+  # nvv4l2's NvBuf libraries have no SONAME; link by name so DT_NEEDED holds no absolute path.
+  set_property(TARGET nvbuf_fdmap nvbufsurface PROPERTY IMPORTED_NO_SONAME TRUE)
+
+  # libnvv4l2 has the SONAME libv4l2.so.0, which ldconfig resolves to Ubuntu's libv4l2.
+  # A private link directory, searched first via RPATH, makes the decoder load NVIDIA's.
+  set(NV_V4L2_LINK_DIR "${CMAKE_CURRENT_BINARY_DIR}/nvv4l2")
+  file(MAKE_DIRECTORY ${NV_V4L2_LINK_DIR})
+  file(CREATE_LINK ${NV_LIB_DIR}/libnvv4l2.so ${NV_V4L2_LINK_DIR}/libv4l2.so.0 SYMBOLIC)
+  install(FILES ${NV_V4L2_LINK_DIR}/libv4l2.so.0 DESTINATION lib/${PROJECT_NAME}/nvv4l2)
+  set(NV_CODEC_RPATH "\$ORIGIN/${PROJECT_NAME}/nvv4l2:${NV_LIB_DIR}")
 elseif(${ARCHITECTURE} STREQUAL "aarch64")
   set(NV_CODEC_RPATH "/usr/lib/aarch64-linux-gnu/nvidia:/opt/deepstream_tegra/lib")
   set_property(TARGET nvbuf_fdmap PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbuf_fdmap.so.1.0.0)
   set_property(TARGET nvbufsurface PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurface.so)
-  set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurftransform.so)
   set_property(TARGET nvv4l2 PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvv4l2.so)
+  # The Tegra decode path copies capture buffers out with NvBufSurfTransform (from JetPack).
+  add_library(nvbufsurftransform SHARED IMPORTED)
+  set_property(TARGET nvbufsurftransform PROPERTY IMPORTED_LOCATION /usr/lib/aarch64-linux-gnu/nvidia/libnvbufsurftransform.so)
 endif()
 
 # DecoderNode (GXF-free implementation)
@@ -67,12 +76,17 @@ target_include_directories(decoder_node PRIVATE
 target_link_libraries(decoder_node
   CUDA::cuda_driver
   CUDA::cudart
-  vpi
+  # Static NPP avoids a runtime dependency on the ~160 MB libnpp package.
+  CUDA::nppicc_static
+  CUDA::nppc_static
+  CUDA::culibos
   nvv4l2
   nvbufsurface
   nvbuf_fdmap
-  nvbufsurftransform
 )
+if(TARGET nvbufsurftransform)
+  target_link_libraries(decoder_node nvbufsurftransform)
+endif()
 
 rclcpp_components_register_nodes(decoder_node "nvidia::isaac_ros::h264_decoder::DecoderNode")
 set(node_plugins "${node_plugins}nvidia::isaac_ros::h264_decoder::DecoderNode;$<TARGET_FILE:decoder_node>\n")
@@ -100,10 +114,5 @@ if(BUILD_TESTING)
   find_package(launch_testing_ament_cmake REQUIRED)
   add_launch_test(test/isaac_ros_decoder_pol.py)
 endif()
-
-# Embed versioning information into installed files
-ament_index_get_resource(ISAAC_ROS_COMMON_CMAKE_PATH isaac_ros_common_cmake_path isaac_ros_common)
-include("${ISAAC_ROS_COMMON_CMAKE_PATH}/isaac_ros_common-version-info.cmake")
-generate_version_info(${PROJECT_NAME})
 
 ament_auto_package(INSTALL_TO_SHARE launch)

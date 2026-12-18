@@ -23,7 +23,6 @@
 
 #include "cuda_buffer/cuda_buffer_api.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
-#include "vpi_conversions/vpi_conversions.hpp"
 
 namespace nvidia
 {
@@ -42,12 +41,12 @@ DecoderNode::DecoderNode(const rclcpp::NodeOptions & options)
 {
   RCLCPP_INFO(get_logger(), "[DecoderNode] Initializing H264 Decoder Node");
 
-  if (output_encoding_ != "rgb8" && output_encoding_ != "nv12" &&
-    output_encoding_ != "mono8")
+  if (output_encoding_ != "rgb8" && output_encoding_ != "bgr8" &&
+    output_encoding_ != "nv12" && output_encoding_ != "mono8")
   {
     RCLCPP_WARN(get_logger(),
       "[DecoderNode] Unsupported output_encoding '%s'; supported values are "
-      "'rgb8', 'nv12', 'mono8'. Falling back to 'rgb8'.",
+      "'rgb8', 'bgr8', 'nv12', 'mono8'. Falling back to 'rgb8'.",
       output_encoding_.c_str());
     output_encoding_ = "rgb8";
   }
@@ -61,10 +60,11 @@ DecoderNode::DecoderNode(const rclcpp::NodeOptions & options)
     return;
   }
 
-  VPIStatus vpi_s = vpiStreamCreateWrapperCUDA(cuda_stream_, VPI_BACKEND_CUDA, &vpi_stream_);
-  if (vpi_s != VPI_SUCCESS) {
-    RCLCPP_ERROR(get_logger(), "[DecoderNode] vpiStreamCreateWrapperCUDA failed: %s",
-      vpiStatusGetName(vpi_s));
+  cuda_err = format_converter_.init(cuda_stream_);
+  if (cuda_err != cudaSuccess) {
+    RCLCPP_ERROR(
+      get_logger(), "[DecoderNode] Failed to set up NPP stream context: %s",
+      cudaGetErrorString(cuda_err));
     return;
   }
 
@@ -111,12 +111,8 @@ DecoderNode::~DecoderNode()
     decoder_->shutdown();
   }
 
-  if (vpi_input_) {
-    vpiImageDestroy(vpi_input_);
-  }
-
-  if (vpi_stream_) {
-    vpiStreamDestroy(vpi_stream_);
+  if (rgb_staging_ptr_) {
+    cudaFree(rgb_staging_ptr_);
   }
 
   if (cuda_stream_) {
@@ -148,8 +144,17 @@ void DecoderNode::on_decoded_frame(DecodedFrame && frame)
 {
   uint32_t width = frame.width;
   uint32_t height = frame.height;
+  const bool packed = output_encoding_ == "rgb8" || output_encoding_ == "bgr8";
 
-  auto output = vpi_conversions::allocate_image_msg(width, height, output_encoding_);
+  // Published in a CPU buffer, which every RMW can serialize.
+  auto output = std::make_unique<sensor_msgs::msg::Image>();
+  output->width = width;
+  output->height = height;
+  output->encoding = output_encoding_;
+  output->step = packed ? width * 3 : width;
+  const size_t rows = output_encoding_ == "nv12" ? height * 3 / 2 : height;
+  output->data.resize(static_cast<size_t>(output->step) * rows);
+  uint8_t * dst = output->data.data();
   const uint32_t out_step = output->step;
 
   // On cuvid (dGPU), Y and UV live in one contiguous buffer, so the UV plane
@@ -159,71 +164,55 @@ void DecoderNode::on_decoded_frame(DecodedFrame && frame)
     frame.uv_device_ptr :
     frame.device_ptr + frame.uv_offset;
 
-  bool copy_ok = true;
-  // Scope the write handle so its CUDA completion event is recorded on
-  // cuda_stream_ before the message is published.
-  {
-    auto output_wrapper = vpi_conversions::from_output_image_msg(*output, cuda_stream_);
-    uint8_t * dst = output_wrapper.data_ptr();
-
-    if (output_encoding_ == "rgb8") {
-      // DEPRECATED: NV12->RGB8 conversion for backward compatibility.
-      // The V4L2 decoder outputs NV12 natively. This conversion maintains the
-      // RGB8 output contract for downstream consumers. Will be removed in the
-      // next major release; consumers should migrate to accept NV12 directly.
-      VPIImageData nv12_data;
-      codec::FillNV12ImageData(
-        nv12_data,
-        const_cast<uint8_t *>(frame.device_ptr), frame.y_pitch,
-        const_cast<uint8_t *>(uv_ptr), frame.uv_pitch,
-        width, height);
-
-      VPIStatus vpi_err = codec::CreateOrSetWrapper(vpi_input_, nv12_data);
-      if (vpi_err == VPI_SUCCESS) {
-        vpi_err = vpiSubmitConvertImageFormat(
-          vpi_stream_, VPI_BACKEND_CUDA, vpi_input_, output_wrapper.image(), nullptr);
-      }
-      if (vpi_err == VPI_SUCCESS) {
-        vpi_err = vpiStreamSync(vpi_stream_);
-      }
-      if (vpi_err != VPI_SUCCESS) {
-        RCLCPP_ERROR(get_logger(), "[DecoderNode] VPI convert failed: %s",
-          vpiStatusGetName(vpi_err));
-        copy_ok = false;
-      }
-      // vpiStreamSync inside convert() guarantees the NV12 read from
-      // frame.device_ptr is complete before the capture buffer is returned below.
-    } else {
-      // nv12/mono8: copy the decoded planes directly, no color conversion.
-      // The Y (luma) plane alone is a valid grayscale image, so mono8 copies only
-      // it; nv12 additionally copies the interleaved UV plane.
-      cudaError_t err = cudaMemcpy2DAsync(
-        dst, out_step,
-        frame.device_ptr, frame.y_pitch,
-        width, height, cudaMemcpyDeviceToDevice, cuda_stream_);
-      if (err == cudaSuccess && output_encoding_ == "nv12") {
-        // UV plane is interleaved: width bytes per row (w/2 samples x 2), h/2 rows.
-        // It is laid out contiguously after the Y plane in the output buffer.
-        uint8_t * dst_uv = dst + static_cast<size_t>(out_step) * height;
-        err = cudaMemcpy2DAsync(
-          dst_uv, out_step,
-          uv_ptr, frame.uv_pitch,
-          width, height / 2, cudaMemcpyDeviceToDevice, cuda_stream_);
-      }
-      // Always drain the stream before returning the capture buffer: even if a
-      // copy failed to enqueue, an earlier async copy (e.g. the Y plane when the
-      // UV copy fails) may still be reading frame.device_ptr, so the buffer must
-      // not be returned for reuse until the stream is idle.
-      cudaError_t sync_err = cudaStreamSynchronize(cuda_stream_);
+  cudaError_t err = cudaSuccess;
+  if (packed) {
+    // Convert into a device staging buffer, then copy it out.
+    const size_t rgb_size = static_cast<size_t>(out_step) * height;
+    if (rgb_staging_size_ != rgb_size) {
+      cudaFree(rgb_staging_ptr_);
+      rgb_staging_ptr_ = nullptr;
+      rgb_staging_size_ = 0;
+      err = cudaMalloc(&rgb_staging_ptr_, rgb_size);
       if (err == cudaSuccess) {
-        err = sync_err;
-      }
-      if (err != cudaSuccess) {
-        RCLCPP_ERROR(get_logger(), "[DecoderNode] Failed to copy decoded %s frame: %s",
-          output_encoding_.c_str(), cudaGetErrorString(err));
-        copy_ok = false;
+        rgb_staging_size_ = rgb_size;
       }
     }
+    if (err == cudaSuccess) {
+      NppStatus npp_err = format_converter_.nv12_to_rgb(
+        frame.device_ptr, static_cast<int>(frame.y_pitch), uv_ptr,
+        static_cast<int>(frame.uv_pitch), output_encoding_ == "bgr8", rgb_staging_ptr_,
+        static_cast<int>(out_step), static_cast<int>(width), static_cast<int>(height));
+      if (npp_err != NPP_SUCCESS) {
+        RCLCPP_ERROR(get_logger(), "[DecoderNode] NPP NV12->RGB conversion failed: %d", npp_err);
+        err = cudaErrorUnknown;
+      }
+    }
+    if (err == cudaSuccess) {
+      err = cudaMemcpyAsync(dst, rgb_staging_ptr_, rgb_size, cudaMemcpyDeviceToHost, cuda_stream_);
+    }
+  } else {
+    // nv12/mono8: copy the decoded planes directly. The Y (luma) plane alone is a
+    // valid grayscale image; nv12 additionally copies the interleaved UV plane.
+    err = cudaMemcpy2DAsync(
+      dst, out_step, frame.device_ptr, frame.y_pitch,
+      width, height, cudaMemcpyDeviceToHost, cuda_stream_);
+    if (err == cudaSuccess && output_encoding_ == "nv12") {
+      // UV plane: width bytes per row (w/2 samples x 2), h/2 rows, after the Y plane.
+      err = cudaMemcpy2DAsync(
+        dst + static_cast<size_t>(out_step) * height, out_step, uv_ptr, frame.uv_pitch,
+        width, height / 2, cudaMemcpyDeviceToHost, cuda_stream_);
+    }
+  }
+  // Drain the stream before returning the capture buffer: work enqueued before a
+  // failure may still be reading frame.device_ptr.
+  cudaError_t sync_err = cudaStreamSynchronize(cuda_stream_);
+  if (err == cudaSuccess) {
+    err = sync_err;
+  }
+  const bool copy_ok = err == cudaSuccess;
+  if (!copy_ok) {
+    RCLCPP_ERROR(get_logger(), "[DecoderNode] Failed to output decoded %s frame: %s",
+      output_encoding_.c_str(), cudaGetErrorString(err));
   }
 
   decoder_->return_buffer(frame.buffer_index);

@@ -17,7 +17,7 @@ namespace isaac_ros
 namespace codec
 {
 
-// Packed 8-bit RGB/BGR -> NV12 (BT.601 limited range) on a caller-owned CUDA stream.
+// Packed 8-bit RGB/BGR <-> NV12 (BT.601 limited range) on a caller-owned CUDA stream.
 class NppFormatConverter
 {
 public:
@@ -57,8 +57,8 @@ public:
     return e;
   }
 
-  // Enqueue the conversion; `y` and `uv` are the NV12 planes, both with pitch `nv12_pitch`.
-  NppStatus convert(
+  // Enqueue RGB/BGR -> NV12; `y` and `uv` are the NV12 planes, both with pitch `nv12_pitch`.
+  NppStatus rgb_to_nv12(
     const uint8_t * src, int src_pitch, bool bgr,
     uint8_t * y, uint8_t * uv, int nv12_pitch, int width, int height) const
   {
@@ -77,6 +77,30 @@ public:
     Npp8u * dst[2] = {y, uv};
     int dst_pitch[2] = {nv12_pitch, nv12_pitch};
     return nppiRGBToNV12_8u_ColorTwist32f_C3P2R_Ctx(
+      src, src_pitch, dst, dst_pitch, NppiSize{width, height}, twist, ctx_);
+  }
+
+  // Enqueue NV12 -> packed RGB/BGR.
+  NppStatus nv12_to_rgb(
+    const uint8_t * y, int y_pitch, const uint8_t * uv, int uv_pitch, bool bgr,
+    uint8_t * dst, int dst_pitch, int width, int height) const
+  {
+    // Inverse of the matrix above: columns weight Y, Cb, Cr. For YUV -> RGB, NPP adds the
+    // fourth column to the inputs (Y, Cb, Cr) before applying the matrix.
+    Npp32f twist[3][4] = {
+      {1.164384f, 0.0f, 1.596027f, -16.0f},
+      {1.164384f, -0.391762f, -0.812968f, -128.0f},
+      {1.164384f, 2.017232f, 0.0f, -128.0f},
+    };
+    if (bgr) {
+      // Swap the R and B output rows; the fourth column holds per-input offsets and stays.
+      for (int c = 0; c < 3; ++c) {
+        std::swap(twist[0][c], twist[2][c]);
+      }
+    }
+    const Npp8u * src[2] = {y, uv};
+    int src_pitch[2] = {y_pitch, uv_pitch};
+    return nppiNV12ToRGB_8u_ColorTwist32f_P2C3R_Ctx(
       src, src_pitch, dst, dst_pitch, NppiSize{width, height}, twist, ctx_);
   }
 

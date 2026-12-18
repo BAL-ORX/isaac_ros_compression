@@ -31,7 +31,10 @@
 #include "libv4l2.h"  // NOLINT(build/include_subdir)
 #include "linux/v4l2_nv_extensions.h"
 #include "nvbufsurface.h"  // NOLINT(build/include_subdir)
+#if defined(__aarch64__)
+// Only the Tegra (non-cuvid) path copies capture buffers out with NvBufSurfTransform.
 #include "nvbufsurftransform.h"  // NOLINT(build/include_subdir)
+#endif
 #include "rclcpp/rclcpp.hpp"
 
 namespace nvidia
@@ -545,6 +548,7 @@ void decoder_thread_func(V4L2DecoderImpl * ctx)
 
     NvBufSurface * src_buf = cap_buf;
 
+#if defined(__aarch64__)
     if (!ctx->is_cuvid && ctx->dst_dma_fd >= 0) {
       NvBufSurface * dst_buf = nullptr;
       NvBufSurfaceFromFd(ctx->dst_dma_fd, reinterpret_cast<void **>(&dst_buf));
@@ -562,6 +566,7 @@ void decoder_thread_func(V4L2DecoderImpl * ctx)
       NvBufSurfTransform(cap_buf, dst_buf, &params);
       src_buf = dst_buf;
     }
+#endif
 
     // Build frame with GPU pointer - no CPU copy
     DecodedFrame frame;

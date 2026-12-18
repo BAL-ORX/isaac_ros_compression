@@ -28,7 +28,7 @@
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/compressed_image.hpp"
 #include "isaac_ros_h264_decoder/decoder_v4l2_impl.hpp"
-#include "vpi_format_converter.hpp"
+#include "npp_format_converter.hpp"
 
 namespace nvidia
 {
@@ -56,7 +56,7 @@ private:
   // Subscription to input H264 compressed image messages
   rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr compressed_sub_;
 
-  // Publisher for output uncompressed image messages (rgb8, nv12, or mono8)
+  // Publisher for output uncompressed image messages (rgb8, bgr8, nv12, or mono8)
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr image_pub_;
 
   // V4L2 decoder implementation
@@ -67,17 +67,18 @@ private:
   bool low_latency_;
   int32_t output_width_;
   int32_t output_height_;
-  // Encoding of the published uncompressed image: "rgb8" (default, via VPI
-  // NV12->RGB8 conversion), "nv12" (decoder-native, no conversion), or "mono8"
+  // Encoding of the published uncompressed image: "rgb8" (default) or "bgr8" (NPP
+  // NV12->RGB conversion), "nv12" (decoder-native, no conversion), or "mono8"
   // (luma/Y plane only, for grayscale/infrared streams).
   std::string output_encoding_;
 
   // CUDA stream for async memory operations
   cudaStream_t cuda_stream_{nullptr};
 
-  // VPI NV12 -> RGB8 color conversion (only used when output_encoding_ == "rgb8")
-  VPIStream vpi_stream_{nullptr};
-  VPIImage vpi_input_{nullptr};
+  // NV12 -> RGB8/BGR8 conversion on cuda_stream_, into a reused device buffer
+  codec::NppFormatConverter format_converter_;
+  uint8_t * rgb_staging_ptr_{nullptr};
+  size_t rgb_staging_size_{0};
 
   // Track frame drops between publishes
   uint64_t last_frames_dropped_{0};
